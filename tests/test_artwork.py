@@ -1,3 +1,4 @@
+import io
 import zlib
 
 from PIL import Image
@@ -66,3 +67,51 @@ def test_siblings_are_other_regions_of_the_same_game():
     assert db.siblings("Metroid Fusion (USA)") == ["Metroid Fusion (Europe) (En,Fr,De,Es,It)"]
     assert "Pokemon - Emerald Version (USA, Europe)" in db.siblings("Pokemon - Emerald Version (USA, Europe) (Beta)")
     assert "Metroid Fusion (USA)" not in db.siblings("Pokemon - Emerald Version (USA, Europe)")
+
+
+def test_thumbnails_come_from_github_first():
+    urls = artwork.thumbnail_urls("Metroid Fusion (USA)", "title", "Nintendo - Game Boy Advance")
+    assert urls[0] == ("https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance"
+                       "/master/Named_Titles/Metroid%20Fusion%20%28USA%29.png")
+    assert urls[1].startswith("https://thumbnails.libretro.com/Nintendo%20-%20Game%20Boy%20Advance/")
+
+
+def _png() -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (8, 8), "blue").save(out, "PNG")
+    return out.getvalue()
+
+
+def test_link_files_are_followed_once(monkeypatch):
+    png = _png()
+    asked = []
+
+    def get(url, etag=None):
+        asked.append(url)
+        if url.endswith("/Game%20%28USA%29.png"):
+            return b"Game (Europe).png", None
+        if url.endswith("/Game%20%28Europe%29.png"):
+            return png, "e1"
+        if url.endswith("/Loop.png"):
+            return b"Loop.png", None
+        return None, None
+
+    monkeypatch.setattr(artwork, "conditional_get", get)
+    assert artwork.thumbnail_get("https://x/Named_Logos/Game%20%28USA%29.png") == (png, "e1")
+    assert asked[-1] == "https://x/Named_Logos/Game%20%28Europe%29.png"
+    assert artwork.thumbnail_get("https://x/Named_Logos/Loop.png") == (None, None)
+
+
+def test_fetch_image_falls_back_to_the_thumbnail_server(tmp_path, monkeypatch):
+    png = _png()
+    asked = []
+
+    def get(url, etag=None):
+        asked.append(url)
+        return (png, None) if "thumbnails.libretro.com" in url else (None, None)
+
+    monkeypatch.setattr(artwork, "_cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(artwork, "conditional_get", get)
+    img = artwork.fetch_image("Some Game (USA)", "boxart")
+    assert img is not None and img.size == (8, 8)
+    assert "githubusercontent" in asked[0] and "thumbnails.libretro.com" in asked[1]

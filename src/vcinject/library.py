@@ -482,7 +482,7 @@ def catalog_cover(game: "CatalogGame", refresh: bool = False) -> Image.Image | N
         known_url, _, etag = tag_file.read_text().partition("\n")
     for release in game.releases[:4]:
         url = artwork.thumbnail_url(release, "boxart", game.system.database)
-        data, new_tag = artwork.conditional_get(url, etag if url == known_url else None)  # may raise
+        data, new_tag = artwork.thumbnail_get(url, etag if url == known_url else None)  # may raise
         if data is artwork.NOT_MODIFIED:
             return _load_thumb(name)
         if data is None:

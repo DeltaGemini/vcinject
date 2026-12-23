@@ -3,8 +3,9 @@
 ROMs are identified against the No-Intro DAT shipped in libretro-database:
 by CRC32 first (exact dump), then by the cartridge serial (hacks, translations
 and other revisions), then by file name. The matching release name is the key
-for https://thumbnails.libretro.com, which hosts box art, title screens,
-in-game screenshots and logos for most releases. Nothing needs an API key.
+for libretro's thumbnails (box art, title screens, in-game screenshots and
+logos for most releases), fetched from the libretro-thumbnails repositories on
+GitHub, with https://thumbnails.libretro.com as a second try. Nothing needs an API key.
 ROMs it does not know or has no box art for (mostly ROM hacks) are looked up
 on RetroGamesNexus as a fallback (see nexus.py).
 """
@@ -29,7 +30,10 @@ from .template import data_dir
 SYSTEM = "Nintendo - Game Boy Advance"  # default; see systems.SYSTEMS[...].database
 _DAT_URL = ("https://raw.githubusercontent.com/libretro/libretro-database/master/"
             "metadat/no-intro/{system}.dat")
-_THUMB_URL = "https://thumbnails.libretro.com/{system}/{kind}/{name}.png"
+# One repository per system, its spaces written as "_". thumbnails.libretro.com
+# stopped serving them in late 2026 and is only tried second.
+_THUMB_URL = "https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/{kind}/{name}.png"
+_THUMB_FALLBACK = "https://thumbnails.libretro.com/{system}/{kind}/{name}.png"
 _DAT_MAX_AGE = 30 * 24 * 3600
 _TIMEOUT = 20
 _USER_AGENT = "vcinject"
@@ -276,10 +280,48 @@ def serial_of(name: str, system: str = SYSTEM) -> str:
     return sorted(serials)[0] if serials else ""
 
 
+def thumbnail_urls(name: str, kind: str, system: str = SYSTEM) -> list[str]:
+    """Where a thumbnail may be, likeliest first."""
+    fields = {"repo": urllib.parse.quote(system.replace(" ", "_")),
+              "system": urllib.parse.quote(system),
+              "kind": KINDS[kind],
+              "name": urllib.parse.quote(_THUMB_UNSAFE.sub("_", name))}
+    return [_THUMB_URL.format(**fields), _THUMB_FALLBACK.format(**fields)]
+
+
 def thumbnail_url(name: str, kind: str, system: str = SYSTEM) -> str:
-    return _THUMB_URL.format(system=urllib.parse.quote(system),
-                             kind=KINDS[kind],
-                             name=urllib.parse.quote(_THUMB_UNSAFE.sub("_", name)))
+    return thumbnail_urls(name, kind, system)[0]
+
+
+def _link_target(data) -> str | None:
+    """The GitHub repositories keep one region's picture as a git link to
+    another's: the file is then only the other file's name."""
+    if not isinstance(data, bytes) or len(data) > 400 or data[:4] == b"\x89PNG":
+        return None
+    name = data.decode("utf-8", "replace").strip()
+    return name if name.endswith(".png") and "/" not in name and "\n" not in name else None
+
+
+def thumbnail_get(url: str, etag: str | None = None):
+    """conditional_get() for a thumbnail, following a link file once."""
+    data, new_tag = conditional_get(url, etag)
+    target = _link_target(data)
+    if target is not None:
+        data, new_tag = conditional_get(url.rsplit("/", 1)[0] + "/" + urllib.parse.quote(target))
+        if _link_target(data) is not None:
+            return None, None
+    return data, new_tag
+
+
+def _thumbnail_from_any(urls: list[str]):
+    """A cached_download() getter that tries each place in turn."""
+    def get(_url: str, etag: str | None):
+        for i, url in enumerate(urls):
+            data, new_tag = thumbnail_get(url, etag if i == 0 else None)
+            if data is not None:
+                return data, new_tag
+        return None, None
+    return get
 
 
 def fetch_image(name: str, kind: str, system: str = SYSTEM,
@@ -291,8 +333,8 @@ def fetch_image(name: str, kind: str, system: str = SYSTEM,
     old_marker = cache.with_suffix(".missing")  # older versions wrote "<name>.missing"
     if old_marker.is_file():
         old_marker.rename(cache.with_name(cache.name + ".missing"))
-    data = cached_download(cache, thumbnail_url(name, kind, system), refresh,
-                           get=lambda url, etag: conditional_get(url, etag))
+    urls = thumbnail_urls(name, kind, system)
+    data = cached_download(cache, urls[0], refresh, get=_thumbnail_from_any(urls))
     if data is None:
         return None
     try:
