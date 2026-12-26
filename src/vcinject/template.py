@@ -8,8 +8,10 @@ title the user dumped themselves - the same "donor" approach NSUI uses.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import platform
+import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -98,18 +100,32 @@ def quarantine(path: Path) -> Path | None:
     return target
 
 
-def download() -> GbaTemplate:
-    parts = []
-    for name, (remote, sha256) in _DOWNLOADS.items():
-        url = _VCOVEN_BASE + remote
+_ATTEMPTS = 3
+_RETRY_WAIT = 2.0  # seconds before the second try, doubling after
+
+
+def _fetch(name: str, url: str, sha256: str) -> bytes:
+    """One template file, tried a few times: a brief server error or a cut-off
+    download shouldn't fail the build that first needs the template."""
+    problem = ""
+    for attempt in range(_ATTEMPTS):
+        if attempt:
+            time.sleep(_RETRY_WAIT * 2 ** (attempt - 1))
         try:
             with urllib.request.urlopen(url, timeout=30) as response:
                 data = response.read()
-        except OSError as exc:
-            raise InjectError(f"Download of {url} failed: {exc}") from exc
-        if hashlib.sha256(data).hexdigest() != sha256:
-            raise InjectError(f"Checksum mismatch for {name}; refusing to use it.")
-        parts.append(data)
+        except (OSError, http.client.HTTPException) as exc:
+            problem = f"Download of {url} failed: {exc}"
+            continue
+        if hashlib.sha256(data).hexdigest() == sha256:
+            return data
+        problem = f"Checksum mismatch for {name}; refusing to use it."
+    raise InjectError(f"{problem} (tried {_ATTEMPTS} times)")
+
+
+def download() -> GbaTemplate:
+    parts = [_fetch(name, _VCOVEN_BASE + remote, sha256)
+             for name, (remote, sha256) in _DOWNLOADS.items()]
     template = GbaTemplate(*parts)
     template.save()
     return template
